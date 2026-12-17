@@ -5,7 +5,7 @@
 
 <div align="center">
 
-# JRS — Job Recommendation System
+# Job Recommendation System
 
 **BM25 Retrieval · FAISS Vector Search · Sentence Transformers · 
 Knowledge Graph · NetworkX · SQLite FTS5 · RRF Fusion · 
