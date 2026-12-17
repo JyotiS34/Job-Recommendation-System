@@ -1,3 +1,6 @@
+<p align="center">
+  <img src="./jrs_obsidian_graph_view.png" alt="JRS Obsidian Graph View" width="800">
+</p>
 
 
 <div align="center">
