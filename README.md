@@ -1,4 +1,344 @@
+#!/usr/bin/env python3
+"""Generate an animated, brain-shaped knowledge graph of the JRS stack as one SVG.
 
+Pure standard library. Usage:
+    python scripts/make_brain_graph.py                 # writes docs/jrs-knowledge-graph.svg
+    python scripts/make_brain_graph.py --seed 11       # different random layout
+"""
+import argparse
+import math
+import random
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+W, H = 960, 560
+BG = "#070b17"
+FONT = "Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
+SATELLITES = 9  # small unlabeled nodes per cluster
+
+CLUSTERS = {
+    "interface": ("Interface", "#9b8cff"),
+    "api": ("API", "#4da3ff"),
+    "parse": ("Resume parsing", "#ffd166"),
+    "retrieval": ("Retrieval", "#ff9f43"),
+    "ai": ("Embeddings", "#2ed8a3"),
+    "graph": ("Knowledge graph", "#ff7eb6"),
+    "data": ("Storage", "#ff5d6c"),
+}
+
+# id, label, cluster, x, y, radius, label position (t/b/l/r)
+HUBS = [
+    ("ui", "Next.js · React", "interface", 280, 190, 8, "t"),
+    ("api", "FastAPI", "api", 340, 285, 8, "b"),
+    ("parser", "Manual parser", "parse", 410, 168, 7, "t"),
+    ("bm25", "BM25 · FTS5", "retrieval", 505, 138, 8, "t"),
+    ("faiss", "FAISS", "retrieval", 585, 190, 8, "t"),
+    ("rrf", "RRF fusion", "retrieval", 545, 250, 9, "b"),
+    ("gate", "Eligibility gate", "retrieval", 470, 232, 6, "b"),
+    ("rerank", "Explainable reranker", "retrieval", 625, 285, 7, "b"),
+    ("st", "Sentence-Transformers", "ai", 690, 168, 8, "t"),
+    ("nx", "NetworkX", "graph", 430, 292, 7, "b"),
+    ("onto", "Skill ontology", "graph", 385, 235, 6, "b"),
+    ("sqlite", "SQLite · 3 DBs", "data", 640, 390, 8, "b"),
+    ("kaggle", "Kaggle 1.3M jobs", "data", 560, 325, 6, "b"),
+]
+
+EDGES = [
+    ("ui", "api"), ("ui", "parser"), ("api", "parser"), ("api", "gate"),
+    ("api", "nx"), ("parser", "onto"), ("parser", "bm25"), ("parser", "gate"),
+    ("onto", "nx"), ("nx", "rrf"), ("bm25", "rrf"), ("faiss", "rrf"),
+    ("st", "faiss"), ("rrf", "gate"), ("rrf", "rerank"), ("gate", "rerank"),
+    ("sqlite", "rerank"), ("sqlite", "rrf"), ("sqlite", "kaggle"), ("kaggle", "nx"),
+]
+
+# Brain outline (side view, frontal lobe on the left), clockwise control points
+CEREBRUM_CTRL = [
+    (215, 255), (212, 215), (232, 170), (275, 128), (335, 98), (410, 82),
+    (490, 76), (570, 82), (645, 100), (705, 135), (738, 185), (745, 240),
+    (728, 290), (690, 322), (640, 335), (585, 330), (545, 342), (500, 362),
+    (445, 372), (390, 366), (340, 350), (300, 330), (262, 312), (232, 288),
+]
+CB = (655, 372, 80, 40)  # cerebellum: centre x, centre y, radius x, radius y
+
+
+def fx(v):
+    return f"{v:.1f}"
+
+
+def catmull_rom_closed(pts, n=14):
+    out, m = [], len(pts)
+    for i in range(m):
+        p0, p1, p2, p3 = pts[(i - 1) % m], pts[i], pts[(i + 1) % m], pts[(i + 2) % m]
+        for k in range(n):
+            t = k / n
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(
+                0.5 * (2 * p1[a] + (-p0[a] + p2[a]) * t
+                       + (2 * p0[a] - 5 * p1[a] + 4 * p2[a] - p3[a]) * t2
+                       + (-p0[a] + 3 * p1[a] - 3 * p2[a] + p3[a]) * t3)
+                for a in (0, 1)))
+    return out
+
+
+def inside(x, y, poly):
+    c, j = False, len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            c = not c
+        j = i
+    return c
+
+
+def resample(poly, step):
+    pts = poly + [poly[0]]
+    out, carry = [], 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        seg = math.hypot(x1 - x0, y1 - y0)
+        if seg == 0:
+            continue
+        d = step - carry
+        while d <= seg:
+            t = d / seg
+            out.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+            d += step
+        carry = seg - (d - step)
+    return out
+
+
+CEREBRUM = catmull_rom_closed(CEREBRUM_CTRL)
+CENTER = (sum(p[0] for p in CEREBRUM_CTRL) / len(CEREBRUM_CTRL),
+          sum(p[1] for p in CEREBRUM_CTRL) / len(CEREBRUM_CTRL))
+
+
+def in_brain(x, y):
+    cx, cy, rx, ry = CB
+    return inside(x, y, CEREBRUM) or ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1
+
+
+def snap(x, y):
+    for _ in range(60):
+        if in_brain(x, y):
+            break
+        x += (CENTER[0] - x) * 0.04
+        y += (CENTER[1] - y) * 0.04
+    return x, y
+
+
+def brain_dots(rng):
+    cx, cy = CENTER
+    outline = [(x + rng.uniform(-.8, .8), y + rng.uniform(-.8, .8))
+               for x, y in resample(CEREBRUM, 4.6)]
+    inner = []
+    for s, step, amp, k, ph in [(0.82, 8, 5, 9, 0.0), (0.62, 9, 5, 7, 1.3), (0.42, 10, 4, 6, 2.1)]:
+        contour = [(cx + (x - cx) * s, cy + (y - cy) * s) for x, y in CEREBRUM]
+        pts = resample(contour, step)
+        for i, (x, y) in enumerate(pts):
+            off = amp * math.sin(2 * math.pi * k * i / len(pts) + ph)
+            dx, dy = x - cx, y - cy
+            d = math.hypot(dx, dy) or 1
+            inner.append((x + dx / d * off, y + dy / d * off))
+    scatter = []
+    while len(scatter) < 260:
+        x, y = rng.uniform(210, 748), rng.uniform(70, 380)
+        if inside(x, y, CEREBRUM):
+            scatter.append((x, y))
+
+    ccx, ccy, rx, ry = CB
+
+    def ellipse(sx, sy, a0, a1, step):
+        n = max(2, int((a1 - a0) * max(sx, sy) / step))
+        return [(ccx + sx * math.cos(a0 + (a1 - a0) * i / n),
+                 ccy + sy * math.sin(a0 + (a1 - a0) * i / n)) for i in range(n + 1)]
+
+    cb = ellipse(rx, ry, 0, 2 * math.pi, 4.8)
+    for k in (0.8, 0.6, 0.4):
+        cb += ellipse(rx * k, ry * k, 0.05 * math.pi, 0.95 * math.pi, 7)
+    stem = []
+    for i in range(22):
+        t = i / 21
+        x, y, w = 518 + t * 30, 362 + t * 118, 13 * (1 - 0.45 * t)
+        stem += [(x - w + rng.uniform(-.6, .6), y), (x + w + rng.uniform(-.6, .6), y)]
+        if i % 3 == 0:
+            stem.append((x + rng.uniform(-w * .6, w * .6), y))
+    outside = lambda pts: [p for p in pts if not inside(p[0], p[1], CEREBRUM)]
+    return {"outline": outline + outside(cb[:len(ellipse(rx, ry, 0, 2 * math.pi, 4.8))]) + outside(stem),
+            "inner": inner + outside(cb[len(ellipse(rx, ry, 0, 2 * math.pi, 4.8)):]),
+            "scatter": scatter}
+
+
+def make_nodes(rng):
+    nodes = {}
+    for hid, label, cl, x, y, r, lp in HUBS:
+        x, y = snap(x, y)
+        nodes[hid] = dict(id=hid, label=label, cluster=cl, x=x, y=y, r=r, lp=lp, hub=True)
+    k = 0
+    for cl in CLUSTERS:
+        hs = [n for n in nodes.values() if n["cluster"] == cl]
+        mx, my = sum(n["x"] for n in hs) / len(hs), sum(n["y"] for n in hs) / len(hs)
+        placed = tries = 0
+        while placed < SATELLITES and tries < 600:
+            tries += 1
+            x, y = rng.gauss(mx, 36), rng.gauss(my, 30)
+            if not in_brain(x, y):
+                continue
+            if any(math.hypot(x - n["x"], y - n["y"]) < 15 for n in nodes.values()):
+                continue
+            nodes[f"s{k}"] = dict(id=f"s{k}", label=None, cluster=cl, x=x, y=y,
+                                  r=rng.uniform(2.2, 3.6), lp="b", hub=False)
+            k += 1
+            placed += 1
+    return nodes
+
+
+def make_edges(rng, nodes):
+    edges = {}
+
+    def add(a, b, strong):
+        edges.setdefault(frozenset((a, b)), (a, b, strong))
+
+    def dist(a, b):
+        return math.hypot(nodes[a]["x"] - nodes[b]["x"], nodes[a]["y"] - nodes[b]["y"])
+
+    for a, b in EDGES:
+        add(a, b, True)
+    for i, n in nodes.items():
+        if n["hub"]:
+            continue
+        same = sorted((o for o in nodes if o != i and nodes[o]["cluster"] == n["cluster"]),
+                      key=lambda o: dist(i, o))
+        add(i, same[0], False)
+        if len(same) > 1 and rng.random() < 0.55:
+            add(i, same[1], False)
+        other = sorted((o for o in nodes if nodes[o]["cluster"] != n["cluster"]),
+                       key=lambda o: dist(i, o))
+        if other and dist(i, other[0]) < 95 and rng.random() < 0.35:
+            add(i, other[0], False)
+    return list(edges.values())
+
+
+def curve(a, b, bend):
+    mx, my = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
+    dx, dy = b["x"] - a["x"], b["y"] - a["y"]
+    length = math.hypot(dx, dy) or 1
+    cx, cy = mx - dy / length * bend * length, my + dx / length * bend * length
+    return f"M{fx(a['x'])} {fx(a['y'])}Q{fx(cx)} {fx(cy)} {fx(b['x'])} {fx(b['y'])}"
+
+
+def dots(pts):
+    return "".join(f"M{fx(x)} {fx(y)}h.01" for x, y in pts)
+
+
+def build(seed):
+    rng = random.Random(seed)
+    layers = brain_dots(rng)
+    nodes = make_nodes(rng)
+    edges = make_edges(rng, nodes)
+    color = lambda i: CLUSTERS[nodes[i]["cluster"]][1]
+
+    p = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+         f'role="img" aria-labelledby="t d">',
+         '<title id="t">JRS knowledge graph</title>',
+         '<desc id="d">A brain-shaped knowledge graph of the JRS job recommendation stack: '
+         'interface, API, resume parsing, retrieval, embeddings, skill graph and storage.</desc>',
+         '<defs><radialGradient id="bg" cx="50%" cy="48%" r="70%">'
+         '<stop offset="0" stop-color="#0e1630"/><stop offset="1" stop-color="#060914"/></radialGradient>']
+    for cl, (_, col) in CLUSTERS.items():
+        p.append(f'<radialGradient id="glow-{cl}"><stop offset="0" stop-color="{col}" stop-opacity=".55"/>'
+                 f'<stop offset="1" stop-color="{col}" stop-opacity="0"/></radialGradient>')
+    p.append('</defs>')
+    p.append(f'<rect width="{W}" height="{H}" rx="16" fill="url(#bg)"/>')
+    p.append(f'<g font-family="{FONT}">')
+    p.append('<text x="40" y="46" font-size="20" font-weight="600" fill="#f1f4ff">'
+             'JRS · Knowledge Graph</text>')
+    p.append('<text x="40" y="68" font-size="12" fill="#8b96bd">'
+             'BM25 · FAISS · skill graph · RRF fusion · 100% local</text>')
+    p.append('</g>')
+
+    # brain structure
+    p.append(f'<path d="{dots(layers["scatter"])}" stroke="#7f8bb5" stroke-width="1.2" '
+             f'stroke-linecap="round" fill="none" opacity=".35">'
+             '<animate attributeName="opacity" values=".25;.5;.25" dur="5s" repeatCount="indefinite"/></path>')
+    p.append(f'<path d="{dots(layers["inner"])}" stroke="#8f9bc4" stroke-width="1.5" '
+             f'stroke-linecap="round" fill="none" opacity=".55"/>')
+    p.append(f'<path d="{dots(layers["outline"])}" stroke="#c9d2ee" stroke-width="1.9" '
+             f'stroke-linecap="round" fill="none" opacity=".85"/>')
+
+    # links
+    strong_paths = []
+    p.append('<g fill="none" stroke-width=".6" opacity=".32" stroke-linecap="round">')
+    for a, b, strong in edges:
+        if not strong:
+            p.append(f'<path d="{curve(nodes[a], nodes[b], rng.uniform(-.18, .18))}" stroke="{color(a)}"/>')
+    p.append('</g>')
+    p.append('<g fill="none" stroke-width="1" opacity=".6" stroke-linecap="round">')
+    for a, b, strong in edges:
+        if strong:
+            d = curve(nodes[a], nodes[b], rng.uniform(-.14, .14))
+            strong_paths.append((d, color(a)))
+            p.append(f'<path d="{d}" stroke="{color(a)}"/>')
+    p.append('</g>')
+
+    # firing pulses travelling along the main links
+    for d, col in strong_paths:
+        dur, begin = rng.uniform(3, 6), rng.uniform(0, 5)
+        p.append(f'<circle r="2.1" fill="{col}" opacity="0">'
+                 f'<animateMotion path="{d}" dur="{fx(dur)}s" begin="{fx(begin)}s" repeatCount="indefinite"/>'
+                 f'<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.15;.85;1" '
+                 f'dur="{fx(dur)}s" begin="{fx(begin)}s" repeatCount="indefinite"/></circle>')
+
+    # glows, cores, labels
+    for n in nodes.values():
+        g = n["r"] * (5 if n["hub"] else 4)
+        pulse = ""
+        if n["hub"] or rng.random() < 0.5:
+            pulse = (f'<animate attributeName="r" values="{fx(g)};{fx(g * 1.3)};{fx(g)}" '
+                     f'dur="{fx(rng.uniform(2.6, 5))}s" begin="{fx(rng.uniform(0, 4))}s" '
+                     f'repeatCount="indefinite"/>')
+        p.append(f'<circle cx="{fx(n["x"])}" cy="{fx(n["y"])}" r="{fx(g)}" '
+                 f'fill="url(#glow-{n["cluster"]})">{pulse}</circle>')
+    for n in nodes.values():
+        ring = ' stroke="#ffffff" stroke-opacity=".7" stroke-width=".8"' if n["hub"] else ""
+        p.append(f'<circle cx="{fx(n["x"])}" cy="{fx(n["y"])}" r="{fx(n["r"])}" '
+                 f'fill="{color(n["id"])}"{ring}/>')
+    p.append(f'<g font-family="{FONT}" font-size="11" font-weight="500" fill="#e8ecff" '
+             f'stroke="{BG}" stroke-width="3" stroke-linejoin="round" paint-order="stroke">')
+    for n in nodes.values():
+        if not n["label"]:
+            continue
+        x, y, r, lp = n["x"], n["y"], n["r"], n["lp"]
+        tx, ty, anchor = {"t": (x, y - r - 6, "middle"), "b": (x, y + r + 15, "middle"),
+                          "l": (x - r - 7, y + 4, "end"), "r": (x + r + 7, y + 4, "start")}[lp]
+        p.append(f'<text x="{fx(tx)}" y="{fx(ty)}" text-anchor="{anchor}">{escape(n["label"])}</text>')
+    p.append('</g>')
+
+    # legend
+    widths = [14 + len(name) * 6.3 for name, _ in CLUSTERS.values()]
+    x = (W - (sum(widths) + 26 * (len(widths) - 1))) / 2
+    p.append(f'<g font-family="{FONT}" font-size="12" fill="#aab4d4">')
+    for (name, col), w in zip(CLUSTERS.values(), widths):
+        p.append(f'<circle cx="{fx(x + 5)}" cy="528" r="5" fill="{col}"/>'
+                 f'<text x="{fx(x + 16)}" y="532">{escape(name)}</text>')
+        x += w + 26
+    p.append('</g>')
+    p.append('</svg>')
+    return "\n".join(p)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--out", default="docs/jrs-knowledge-graph.svg")
+    ap.add_argument("--seed", type=int, default=7)
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(build(args.seed), encoding="utf-8")
+    print(f"wrote {out} ({out.stat().st_size / 1024:.0f} KB)")
+
+
+if __name__ == "__main__":
+    main()
 
 <div align="center">
 
