@@ -86,7 +86,7 @@ python -m pip install -r requirements.txt
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python3 -m pip install -r requirements.txt
+python -m pip install -r requirements.txt
 bash run_local.sh
 ```
 
@@ -435,7 +435,7 @@ src/
   schemas.py                 Candidate, job, request and result models
   scoring.py                 Compatibility, risk and confidence
   storage_3db.py             SQLite schema, embeddings and index persistence
-  taxonomy_graph.py           Synonyms and transfer paths
+  taxonomy_graph.py          Synonyms and transfer paths
   tokenizer.py               Token normalization and FTS5 query construction
 tests/test_end_to_end.py     Integration checks
 knowledge-graph.md           Domain diagrams for the skill ontology
