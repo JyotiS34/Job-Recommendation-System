@@ -1,13 +1,20 @@
 """100% Local FastAPI Backend for Cold-Start Resume Upload -> 3-DB -> 1.3M+ Job Matching."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List, Optional
 
+import requests
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.pipeline import ColdStartPlatformPipeline
 from src.schemas import ProfileEditRequest, RawTextResumeRequest, to_dict
+
+load_dotenv()
+
+ADZUNA_LIVE_URL = "https://api.adzuna.com/v1/api/jobs/{country}/search/{page}"
 
 app = FastAPI(
     title="Local 1.3M-Ready Recruitment AI Engine (Zero Cloud / Zero LLM APIs)",
@@ -200,3 +207,53 @@ def get_skill_node(skill_id: str) -> Dict[str, Any]:
     if not info:
         raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
     return info
+
+
+@app.get("/jobs/live")
+def live_jobs(
+    what: str = Query(..., min_length=1),
+    where: str = Query(default=""),
+    country: str = Query(default="in"),
+    results_per_page: int = Query(default=20, ge=1, le=50),
+) -> Dict[str, Any]:
+    app_id = os.getenv("ADZUNA_APP_ID", "")
+    app_key = os.getenv("ADZUNA_APP_KEY", "")
+    if not app_id or not app_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Adzuna keys not configured: set ADZUNA_APP_ID and ADZUNA_APP_KEY in .env",
+        )
+    try:
+        resp = requests.get(
+            ADZUNA_LIVE_URL.format(country=country, page=1),
+            params={
+                "app_id": app_id,
+                "app_key": app_key,
+                "what": what,
+                "where": where,
+                "results_per_page": results_per_page,
+                "content-type": "application/json",
+            },
+            timeout=15,
+        )
+        resp.raise_for_status()
+    except requests.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else 0
+        raise HTTPException(status_code=502, detail=f"Adzuna API error {status}: check keys or quota")
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Adzuna API unreachable")
+    data = resp.json()
+    return {
+        "count": data.get("count", 0),
+        "jobs": [
+            {
+                "title": r.get("title"),
+                "company": (r.get("company") or {}).get("display_name"),
+                "location": (r.get("location") or {}).get("display_name"),
+                "url": r.get("redirect_url"),
+                "salary_min": r.get("salary_min"),
+                "salary_max": r.get("salary_max"),
+            }
+            for r in data.get("results", [])
+        ],
+    }
