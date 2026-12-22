@@ -15,3 +15,7 @@ sentence-transformers>=3.0.0
 
 # Kaggle Dataset Importer
 kagglehub>=0.2.5
+
+# Adzuna live jobs API
+requests>=2.31.0
+python-dotenv>=1.0.0

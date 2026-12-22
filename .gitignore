@@ -23,3 +23,7 @@ frontend/.next/
 
 # Environment variables (if any)
 .env*
+!.env.example
+
+# Adzuna raw response cache
+data/adzuna_raw/
