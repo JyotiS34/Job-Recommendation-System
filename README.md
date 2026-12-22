@@ -86,7 +86,7 @@ python -m pip install -r requirements.txt
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python3 -m pip install -r requirements.txt
 bash run_local.sh
 ```
 
@@ -299,6 +299,7 @@ All overrides are optional. Set them before starting the relevant process. Use t
 | `RECRUITMENT_DATA_DIR` | `data/` | Source for seeds, ontology and optional ESCO overlay |
 | `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Encoder name or local model directory |
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8000` | Browser's FastAPI base URL |
+| `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` | unset | Adzuna credentials for the live importer and `/jobs/live` |
 
 To return to the sample data, stop the services and use a fresh artifacts directory with no separate database or FAISS overrides. You can also move the entire default `artifacts/` folder aside before restarting. Deleting it removes imported jobs and saved profiles together.
 
@@ -341,6 +342,19 @@ The importer requires `linkedin_job_postings.csv`. It stages rows with a `job_li
 
 It extracts constraints from the combined text, treats recognized skills as core and writes jobs in batches. It checkpoints vectors every 25 batches and at completion. Allow disk space for staging and indexes, and memory for link sets, encoding and index migration. An interruption can leave SQLite ahead of the last vector checkpoint. Restart after a completed import and compare counts at `/stats`.
 
+### Optional live Adzuna import
+
+The [Adzuna importer](scripts/ingest_adzuna.py) pulls live postings from the [Adzuna Jobs API](https://developer.adzuna.com) into the same three representations. The free tier allows 250 calls per day, 2,500 per month and up to 50 results per call, and requires attribution and non-commercial use.
+
+Register at [developer.adzuna.com/signup](https://developer.adzuna.com/signup), copy the `app_id` and `app_key`, copy [.env.example](.env.example) to `.env` and fill both values. Then run, for example:
+
+```bash
+python scripts/ingest_adzuna.py --country in --what "software engineer" --pages 3
+python scripts/ingest_adzuna.py --country in --what "data scientist" --where bengaluru
+```
+
+Adzuna jobs use the `ADZ_` ID prefix and `sub_track` `adzuna_<country>`, and pass through the same matching pipeline as the bundled jobs. Responses are cached under `data/adzuna_raw/`, so identical re-runs make no API calls, and `--max-calls` keeps a run below the daily quota. The API also exposes a live search proxy at [`/jobs/live`](#api-reference) that queries Adzuna server-side without storing results.
+
 ## API reference
 
 The [route definitions](api/main.py) use the base URL `http://127.0.0.1:8000`. See [Swagger UI](http://127.0.0.1:8000/docs) for interactive requests and [OpenAPI JSON](http://127.0.0.1:8000/openapi.json) for request schemas.
@@ -357,6 +371,7 @@ The [route definitions](api/main.py) use the base URL `http://127.0.0.1:8000`. S
 | GET | `/resume/{candidate_id}` | Stored profile including original resume text |
 | GET | `/graph/skills` | Canonical skills with optional `domain` filter |
 | GET | `/graph/skill/{skill_id}` | Synonyms and weighted links in both directions, for example `SWE_GO` |
+| GET | `/jobs/live` | Live Adzuna search proxy. Takes `what`, `where`, `country` (default `in`) and `results_per_page` up to 50; requires the Adzuna keys in `.env`. |
 
 Recommendation controls include `top_k` (API default 15, UI default 12), `include_ineligible` (default `true`) and `domain_filter` (omit or use `all` for every domain). POST routes clamp `top_k` to 1–100 and accept `w_e`, `w_s`, `w_x`, `w_t` and `w_p`. The stored-candidate GET validates the same range and ignores slider weights.
 
@@ -410,6 +425,7 @@ frontend/app/                Next.js page, layout and styles
 data/                        Seed jobs, ontology, resume examples and samples
 scripts/
   ingest_kaggle_linkedin.py  CSV staging and batch indexing
+  ingest_adzuna.py           Live Adzuna API import into the same store
   make_sample_resumes.py     Generates the bundled PDF and DOCX
 src/
   config.py                  Paths, model, retrieval and scoring defaults
@@ -419,7 +435,7 @@ src/
   schemas.py                 Candidate, job, request and result models
   scoring.py                 Compatibility, risk and confidence
   storage_3db.py             SQLite schema, embeddings and index persistence
-  taxonomy_graph.py          Synonyms and transfer paths
+  taxonomy_graph.py           Synonyms and transfer paths
   tokenizer.py               Token normalization and FTS5 query construction
 tests/test_end_to_end.py     Integration checks
 knowledge-graph.md           Domain diagrams for the skill ontology
@@ -436,3 +452,5 @@ Discuss substantial changes with the maintainers before starting. For a focused 
 The [original repository](https://github.com/manireddy11/Job-Recommendation-System) has no project license file in this checkout. No separate license is specified here for the bundled examples.
 
 [Kaggle's dataset metadata](https://www.kaggle.com/api/v1/datasets/view/asaniczka/1-3m-linkedin-jobs-and-skills-2024) lists the optional LinkedIn collection under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/). Credit asaniczka and the dataset source when using that collection and consult its terms before redistribution. The [model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) describes the pretrained encoder.
+
+Job postings fetched through the Adzuna API are provided by [Adzuna](https://www.adzuna.com). The free tier requires attribution and permits non-commercial use only.
